@@ -4,7 +4,6 @@ import os
 import smtplib
 import sys
 import time
-from email.message import EmailMessage
 from types import SimpleNamespace
 
 from confluent_kafka import Consumer, Producer, TopicPartition
@@ -12,6 +11,7 @@ from prometheus_client import Counter, Gauge, start_http_server
 from sqlalchemy.orm import Session
 
 from app.core import call, engine, execute, now, one
+from app.mail import compose
 
 TOPIC = os.getenv("KAFKA_TOPIC", "motokh.booking.v1")
 BROKER = os.environ.get("KAFKA_BOOTSTRAP", "kafka:9092")
@@ -90,20 +90,8 @@ def publish_once(producer):
         return True
 
 
-def send(event, address):
-    message = EmailMessage()
-    message["From"] = os.getenv("SMTP_FROM", "motokh@example.test")
-    message["To"] = address
-    message["Message-ID"] = f"<{event['id']}@motokh.invalid>"
-    message["Subject"] = (
-        "MotoKh booking confirmed"
-        if event["type"] == "booking.confirmed"
-        else "MotoKh return receipt"
-    )
-    url = os.environ["APP_ORIGIN"] + f"/rentals/{event['booking_id']}"
-    if event["type"] == "rental.returned":
-        url += "/receipt"
-    message.set_content(f"{message['Subject']}\n\n{url}\n")
+def send(event, address, booking):
+    message = compose(event, address, booking)
     try:
         smtp = smtplib.SMTP(
             os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "1025")), timeout=6
@@ -147,7 +135,11 @@ def deliver(event, sender=send):
             return state["state"]
         booking = one(
             db,
-            "SELECT renter_id FROM reservations WHERE id=:id",
+            """
+            SELECT id,renter_id,start_at,end_at,payment_method,rental_minor,
+                   deposit_minor,currency,snapshot
+            FROM reservations WHERE id=:id
+        """,
             id=event["booking_id"],
         )
         db.rollback()
@@ -175,7 +167,7 @@ def deliver(event, sender=send):
             return "retry"
         if not address:
             return "skipped"
-        result = sender(event, address["email"])
+        result = sender(event, address["email"], booking)
         if result == "retry":
             execute(
                 db,
