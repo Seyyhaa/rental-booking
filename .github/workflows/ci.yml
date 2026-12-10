@@ -1,43 +1,120 @@
-name: Check and release
+# Name displayed in the GitHub Actions page
+name: MotoKH CI/CD Pipeline
+
+# Define when this workflow should run
 on:
+  # Run the workflow when someone creates or updates a Pull Request
   pull_request:
+
+  # Run the workflow when code is pushed to the main branch
   push:
     branches: [main]
+
+# Set default permissions for the workflow
 permissions:
+  # Allow the workflow to read repository contents
   contents: read
+
+# Define the jobs that GitHub Actions will execute
 jobs:
+
+  # JOB 1: Check, test, and build the application
   checks:
+    # Use a GitHub-hosted Ubuntu machine to run this job
     runs-on: ubuntu-latest
+
+    # Steps that will execute in order
     steps:
+
+      # Download the repository source code to the runner
       - uses: actions/checkout@v4
+
+      # Install Python on the runner
       - uses: actions/setup-python@v5
         with:
+          # Specify the Python version required by the project
           python-version: '3.13'
+
+      # Install all Python dependencies listed in requirements.lock
       - run: pip install -r requirements.lock
+
+      # Check Python code quality and formatting issues using Ruff
       - run: ruff check .
+
+      # Run automated tests using pytest
+      # If a test fails, this job stops
       - run: pytest -q
+
+      # Build a Docker image to check whether the application can be containerized
+      # The image is named motokh-check and is used for validation
       - run: docker build -t motokh-check .
+
+
+  # JOB 2: Publish the Docker image to GitHub Container Registry (GHCR)
   publish:
+
+    # Run this job only when:
+    # 1. The event is a push
+    # 2. The repository variable PUBLISH_IMAGES is set to 'true'
     if: github.event_name == 'push' && vars.PUBLISH_IMAGES == 'true'
+
+    # Run this job only after the checks job succeeds
     needs: checks
+
+    # Use an Ubuntu machine to publish the image
     runs-on: ubuntu-latest
+
+    # Permissions specifically required by this job
     permissions:
+      # Allow reading repository contents
       contents: read
+
+      # Allow uploading Docker images to GHCR
       packages: write
+
     steps:
+
+      # Download the repository source code again for the publishing job
       - uses: actions/checkout@v4
+
+      # Log in to GitHub Container Registry
       - uses: docker/login-action@v3
         with:
+          # Specify GitHub Container Registry
           registry: ghcr.io
+
+          # Use the GitHub username that triggered the workflow
           username: ${{ github.actor }}
+
+          # Use GitHub's automatically generated authentication token
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Create an output variable containing the Docker image name
       - id: image
+        # Execute the following command using Bash
         shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          # Get the repository name, convert it to lowercase,
+          # add the GHCR registry prefix, and save it as an output
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      # Build the Docker image and push it to GHCR
       - uses: docker/build-push-action@v6
+
+        # Give this step the ID 'build' so other steps can access its outputs
         id: build
+
         with:
+          # Use the current repository directory as the Docker build context
           context: .
+
+          # Push the built image to GHCR
           push: true
+
+          # Tag the image using the repository name and Git commit SHA
+          # The SHA identifies the specific commit used to build the image
           tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
+
+      # Display the full image reference and digest in the GitHub Actions summary
+      # The digest identifies the exact published image content
       - run: echo "${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
